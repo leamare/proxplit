@@ -1,0 +1,14 @@
+# proxyctl domain list
+# One hostname per line. A listed name also covers its subdomains.
+# Apply installs every name into the nft sets of its rule.
+# A second word selects a rule: example.com work
+# A bare name uses the first rule.
+
+# group: Telegram
+api.telegram.org
+
+# group: Google
+drive.google.com
+photos.google.com
+googleusercontent.com
+googleapis.com

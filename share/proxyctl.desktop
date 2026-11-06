@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Proxplit
+Comment=Edit proxied domains, upstream DNS, and redsocks
+Exec=/home/lea/code/proxplit-redsocks/proxplit-ctl
+Path=/home/lea/code/proxplit-redsocks
+Icon=preferences-system-network
+Terminal=false
+Categories=Network;Settings;

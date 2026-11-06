@@ -1,0 +1,57 @@
+{
+  "dns": {
+    "listen": [
+      "127.0.0.1",
+      "::1"
+    ],
+    "servers": [
+      "9.9.9.9",
+      "1.1.1.1",
+      "2606:4700:4700::1111",
+      "2001:4860:4860::8888"
+    ]
+  },
+  "redsocks": {
+    "log_debug": false,
+    "log_info": true,
+    "log": "syslog:daemon",
+    "user": "redsocks",
+    "group": "redsocks",
+    "redirector": "iptables",
+    "local_ip": "127.0.0.1",
+    "local_port": 31338,
+    "ipv6_enabled": false,
+    "local_ip6": "::1",
+    "local_port6": 31339,
+    "proxy_ip": "127.0.0.1",
+    "proxy_port": 1080,
+    "proxy_type": "socks5",
+    "limit_nofile": 65536,
+    "redudp_enabled": true,
+    "redudp_local_ip": "127.0.0.1",
+    "redudp_port": 10053,
+    "redudp_dest_ip": "8.8.8.8",
+    "redudp_dest_port": 53,
+    "redudp_timeout": 30,
+    "redudp_timeout_stream": 180,
+    "dnstc_enabled": true,
+    "dnstc_local_ip": "127.0.0.1",
+    "dnstc_port": 5300
+  },
+  "addresses": [
+    "160.79.104.0/21",
+    "151.245.136.76/32"
+  ],
+  "rules": [
+    {
+      "name": "throne",
+      "local_port": 31338,
+      "local_port6": 31339,
+      "proxy_ip": "127.0.0.1",
+      "proxy_port": 1080,
+      "proxy_type": "socks5",
+      "set_v4": "proxied_v4",
+      "set_v6": "proxied_v6"
+    }
+  ]
+}

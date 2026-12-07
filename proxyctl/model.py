@@ -35,6 +35,21 @@ class DomainEntry:
     rule: str = ""
 
 
+def _credential_errors(rule: ProxyRule) -> list[str]:
+    errors = []
+    for label, value in (("username", rule.login), ("password", rule.password)):
+        if not isinstance(value, str):
+            errors.append(f"{rule.name}: {label} must be text")
+            continue
+        if len(value) > 256:
+            errors.append(f"{rule.name}: {label} is too long")
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            errors.append(f"{rule.name}: {label} cannot contain control characters")
+    if rule.password and not rule.login:
+        errors.append(f"{rule.name}: a password needs a username")
+    return errors
+
+
 def sets_for_rule(name: str) -> tuple[str, str]:
     """nft set names. The throne rule keeps the sets already installed on this machine."""
     if name == "throne":
@@ -51,6 +66,8 @@ class ProxyRule:
     proxy_ip: str = "127.0.0.1"
     proxy_port: int = 1080
     proxy_type: str = "socks5"
+    login: str = ""
+    password: str = ""
     set_v4: str = "proxied_v4"
     set_v6: str = "proxied_v6"
 
@@ -95,6 +112,8 @@ class RedsocksSettings:
     proxy_ip: str = "127.0.0.1"
     proxy_port: int = 1080
     proxy_type: str = "socks5"
+    login: str = ""
+    password: str = ""
     limit_nofile: int = 65536
     redudp_enabled: bool = True
     redudp_local_ip: str = "127.0.0.1"
@@ -183,6 +202,8 @@ class Settings:
         self.redsocks.proxy_ip = rule.proxy_ip
         self.redsocks.proxy_port = rule.proxy_port
         self.redsocks.proxy_type = rule.proxy_type
+        self.redsocks.login = rule.login
+        self.redsocks.password = rule.password
 
     def rule_named(self, name: str) -> ProxyRule | None:
         for rule in self.rules:
@@ -243,6 +264,7 @@ class Settings:
                     errors.append(f"{rule.name}: {label} must be a TCP port")
             if rule.local_port == rule.proxy_port:
                 errors.append(f"{rule.name}: the listen port and the upstream port are the same")
+            errors.extend(_credential_errors(rule))
             for set_name in (rule.set_v4, rule.set_v6):
                 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", set_name):
                     errors.append(f"{rule.name}: nft set name is not usable: {set_name}")
@@ -513,6 +535,8 @@ def settings_from_dict(data: dict) -> Settings:
                 proxy_ip=redsocks.proxy_ip,
                 proxy_port=redsocks.proxy_port,
                 proxy_type=redsocks.proxy_type,
+                login=redsocks.login,
+                password=redsocks.password,
             )
         ]
     settings.mirror_default_rule()
@@ -536,6 +560,10 @@ def _rule_from_dict(data: object) -> ProxyRule:
         rule.proxy_ip = normalize_ip(_expect(data, "proxy_ip", str))
     if "proxy_type" in data:
         rule.proxy_type = _expect(data, "proxy_type", str)
+    if "login" in data:
+        rule.login = _expect(data, "login", str) or ""
+    if "password" in data:
+        rule.password = _expect(data, "password", str) or ""
     if isinstance(data.get("set_v4"), str):
         rule.set_v4 = data["set_v4"]
     if isinstance(data.get("set_v6"), str):

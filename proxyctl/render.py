@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from proxyctl.model import Config, DomainEntry, ProxyRule, RedsocksSettings, Settings
 from proxyctl.paths import BEGIN_DNS, END_DNS, SET_V4, SET_V6
+from proxyctl.prefixes import CLOUD_MARK, CLOUD_SET, load_cloud_prefixes
 from proxyctl.validate import normalize_prefix
 
 _GLOBAL_SERVER = re.compile(r"^server=(\S+)$")
@@ -97,6 +98,20 @@ def _literal(value: str) -> str:
     return value
 
 
+def _conf_string(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _auth_lines(login: str, password: str) -> list[str]:
+    lines = []
+    if login:
+        lines.append(f"\tlogin = {_conf_string(login)};")
+    if password:
+        lines.append(f"\tpassword = {_conf_string(password)};")
+    return lines
+
+
 def _redsocks_block(rule: ProxyRule, local_ip: str, local_port: int) -> list[str]:
     return [
         "redsocks {",
@@ -105,6 +120,7 @@ def _redsocks_block(rule: ProxyRule, local_ip: str, local_port: int) -> list[str
         f"\tip = {_literal(rule.proxy_ip)};",
         f"\tport = {rule.proxy_port};",
         f"\ttype = {rule.proxy_type};",
+        *_auth_lines(rule.login, rule.password),
         "}",
     ]
 
@@ -140,6 +156,7 @@ def render_redsocks(settings: Settings) -> str:
                 f"\tlocal_port = {redsocks.redudp_port};",
                 f"\tip = {_literal(upstream.proxy_ip)};",
                 f"\tport = {upstream.proxy_port};",
+                *_auth_lines(upstream.login, upstream.password),
                 f"\tdest_ip = {_literal(redsocks.redudp_dest_ip)};",
                 f"\tdest_port = {redsocks.redudp_dest_port};",
                 f"\tudp_timeout = {redsocks.redudp_timeout};",
@@ -339,13 +356,73 @@ def patch_rule_sets(text: str, rules: list[ProxyRule]) -> str:
     return updated
 
 
+def _proxy_table_span(text: str) -> tuple[int, int]:
+    match = re.search(r"\btable\s+inet\s+proxy\s*\{", text)
+    if not match:
+        raise ValueError("nftables.conf has no table inet proxy")
+    close = _matching_brace(text, match.end() - 1)
+    return match.start(), close
+
+
+def _map_proxy_table(text: str, edit) -> str:
+    start, close = _proxy_table_span(text)
+    return text[:start] + edit(text[start : close + 1]) + text[close + 1 :]
+
+
+def _drop_marked(text: str, mark: str) -> str:
+    lines = text.splitlines(keepends=True)
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        if mark not in lines[index]:
+            kept.append(lines[index])
+            index += 1
+            continue
+        index += 1
+        if index < len(lines) and "{" in lines[index]:
+            if kept and kept[-1].strip() == "":
+                kept.pop()
+            depth = 0
+            while index < len(lines):
+                depth += lines[index].count("{") - lines[index].count("}")
+                index += 1
+                if depth <= 0:
+                    break
+        elif index < len(lines):
+            index += 1
+    return "".join(kept)
+
+
+def patch_cloud_prefixes(text: str, prefixes: list[str], port: int) -> str:
+    """Put published prefixes in cloud_v4. Leave proxied_v4 for dnsmasq and the hand list."""
+    updated = _drop_marked(text, CLOUD_MARK)
+    if not prefixes:
+        return updated
+    rows = ",\n".join(f"      {item}" for item in prefixes)
+    block = (
+        f"  {CLOUD_MARK}\n"
+        f"  set {CLOUD_SET} {{\n"
+        f"    type ipv4_addr\n"
+        f"    flags interval\n"
+        f"    elements = {{\n{rows}\n    }}\n"
+        f"  }}"
+    )
+    rule = f"{CLOUD_MARK}\ntcp dport {{ 80, 443 }} ip daddr @{CLOUD_SET} redirect to :{port}"
+
+    def edit(table: str) -> str:
+        return _insert_redirect(_insert_before_chain(table, block), rule)
+
+    return _map_proxy_table(updated, edit)
+
+
 def patch_nftables(text: str, addresses: list[str], rules: list[ProxyRule] | None = None) -> str:
     version4, version6 = split_addresses(addresses)
     updated = _replace_set_elements(text, SET_V4, version4)
     updated = _replace_set_elements(updated, SET_V6, version6)
     if rules:
         updated = patch_rule_sets(updated, rules)
-    return updated
+    port = rules[0].local_port if rules else 31338
+    return patch_cloud_prefixes(updated, load_cloud_prefixes(), port)
 
 
 def render(config: Config, dnsmasq_text: str, nftables_text: str) -> Rendered:

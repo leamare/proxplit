@@ -24,6 +24,7 @@ CATALOG: dict[str, dict[str, object]] = {
             "cursorapi.com",
             "cursor-cdn.com",
             "download.todesktop.com",
+            "cursor.blob.core.windows.net",
         ],
     },
     "claude": {

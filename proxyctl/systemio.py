@@ -10,7 +10,7 @@ from proxyctl.paths import BEGIN_DNS, END_DNS, SET_V4, SET_V6
 from proxyctl.validate import normalize_domain, normalize_ip
 
 _SECTION = re.compile(r"(\w+)\s*\{([^}]*)\}", re.S)
-_ASSIGN = re.compile(r"(\w+)\s*=\s*([^;]+);")
+_ASSIGN = re.compile(r'(\w+)\s*=\s*("(?:\\.|[^"\\])*"|[^;]+);')
 
 
 @dataclass
@@ -91,10 +91,27 @@ def _strip_comments(text: str) -> str:
     return "\n".join(kept)
 
 
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) < 2 or value[0] != '"' or value[-1] != '"':
+        return value
+    inner = value[1:-1]
+    out: list[str] = []
+    index = 0
+    while index < len(inner):
+        if inner[index] == "\\" and index + 1 < len(inner):
+            out.append(inner[index + 1])
+            index += 2
+        else:
+            out.append(inner[index])
+            index += 1
+    return "".join(out)
+
+
 def _assignments(body: str) -> dict[str, str]:
     found = {}
     for key, value in _ASSIGN.findall(body):
-        found[key] = value.strip().strip('"')
+        found[key] = _unquote(value)
     return found
 
 
@@ -151,6 +168,8 @@ def parse_redsocks_conf(text: str, limit_nofile: int = 65536) -> RedsocksSetting
     if "port" in first:
         settings.proxy_port = int(first["port"])
     settings.proxy_type = first.get("type", settings.proxy_type)
+    settings.login = first.get("login", "")
+    settings.password = first.get("password", "")
     if len(redsocks_blocks) > 1:
         second = redsocks_blocks[1]
         settings.ipv6_enabled = True

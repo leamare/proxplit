@@ -13,7 +13,7 @@ Applications use dnsmasq on `127.0.0.1`. Each saved name belongs to one proxy ru
 
 `./proxplit-ctl` with no arguments opens the Qt window. The same commands work through `bin/proxyctl`. The desktop file is `share/proxyctl.desktop`.
 
-Edits are stored in `config/domains.list` and `config/settings.json`. Saving from the Qt window writes those files and then asks for administrator rights to install them. `apply` does the same install after showing the diff. It reloads dnsmasq and restarts redsocks when those files change. Static addresses are written into the `elements` blocks of `proxied_v4` and `proxied_v6` and inserted into the live sets. nftables is not restarted, and Throne is not edited.
+Edits are stored in `config/domains.list` and `config/settings.json`. Saving from the Qt window writes those files and then asks for administrator rights to install them. `apply` does the same install after showing the diff. When the DNS or redsocks files change, it runs `systemctl daemon-reload` and restarts dnsmasq and redsocks. Static addresses are written into the `elements` blocks of `proxied_v4` and `proxied_v6` and inserted into the live sets. nftables is not restarted, and Throne is not edited.
 
 Review `bin/proxyctl diff` before the first apply. That apply rewrites `/etc/dnsmasq.d/proxy-domains.conf`, adds a marked block to `/etc/dnsmasq.conf`, and rewrites `/etc/redsocks.conf` into the managed form. A backup is kept under `/var/backups/proxyctl/`. If `dnsmasq --test` or `redsocks -t` fails, the previous files are put back.
 
@@ -27,7 +27,8 @@ Review `bin/proxyctl diff` before the first apply. That apply rewrites `/etc/dns
 | `test` | Resolve names, check nft set membership, compare transparent HTTPS with SOCKS |
 | `test --all` | Same check for every saved name, plus `api2.cursor.sh` when Cursor is listed |
 | `diff` | Show the `/etc` update without installing it |
-| `apply` | Install the saved config |
+| `apply` | Install the saved config, reload systemd, and restart dnsmasq and redsocks |
+| `watch NAME` | Attach to matching processes and list the TCP connections they still hold |
 | `domains list\|add\|remove\|prune` | Edit the saved names. `add --rule NAME` picks a proxy rule |
 | `domains rule DOMAIN NAME` | Send one saved name through a proxy rule |
 | `rules list\|add\|remove\|set` | One redsocks listener and one upstream per rule |
@@ -44,11 +45,15 @@ Review `bin/proxyctl diff` before the first apply. That apply rewrites `/etc/dns
 
 `domains prune` removes names already covered by a parent. dnsmasq's `nftset=/example.com` line already matches `example.com` and every subdomain.
 
-A line in `domains.list` can be `example.com` or `example.com work`. The second word is the rule. A bare name uses the first rule. `rules add work --proxy-ip 127.0.0.1 --proxy-port 1081` creates a second listener. Apply adds its sets and redirect with `nft add`, and removes them the same way when the rule is gone. It does not flush the table. Static prefixes stay on the throne sets.
+A line in `domains.list` can be `example.com` or `example.com work`. The second word is the rule. A bare name uses the first rule. `rules add work --proxy-ip 10.0.0.1 --proxy-port 1080 --login alice --password secret` creates a second listener. `--login` and `--password` are sent to that upstream. SOCKS5 and HTTP CONNECT use both; SOCKS4 uses the username. `rules set work login=alice password=secret` changes them later. Apply adds its sets and redirect with `nft add`, and removes them the same way when the rule is gone. It does not flush the table. Static prefixes stay on the throne sets.
 
 A removed name stops getting new addresses. Addresses already in the nft set stay until the proxy table is rebuilt, because those addresses are often shared by names that are still listed.
 
+`watch cursor` attaches to processes whose name or command line contains `cursor` and prints every TCP socket they still hold. The kernel drops a connection when the process closes it, so this cannot recover older ones. It keeps printing new sockets until Ctrl-C. `--once` prints the current list and exits.
+
 `addresses add 1.2.3.4` saves a host prefix. `addresses add 160.79.104.0/21` saves a prefix. Apply updates only the saved elements in `/etc/nftables.conf` and in the running throne sets. It does not flush addresses that dnsmasq inserted.
+
+`config/prefixes/*.txt` holds published IPv4 prefixes (EC2 and Cloudflare). Apply puts them in the set `cloud_v4` and redirects TCP/80 and TCP/443 for that set to the throne port. That set is separate from `proxied_v4`, so a prefix can cover an address dnsmasq already inserted. IPv6 prefixes are not loaded. The files are a snapshot; they are not refreshed during apply.
 
 ## Checks
 

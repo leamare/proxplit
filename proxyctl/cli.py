@@ -22,6 +22,7 @@ from proxyctl.paths import (
 from proxyctl.render import static_prefixes
 from proxyctl.systemio import import_domains, parse_nftset_file, settings_from_system
 from proxyctl.util import run
+from proxyctl.watch import watch
 from proxyctl.validate import normalize_domain, normalize_prefix, parent_covering
 
 
@@ -75,7 +76,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
     for rule in config.settings.rules:
         print(
             f"{rule.name:<16} :{rule.local_port} -> {rule.proxy_ip}:{rule.proxy_port} "
-            f"{rule.proxy_type}  {rule.set_v4}"
+            f"{rule.proxy_type}  {rule.set_v4}{'  auth' if rule.login else ''}"
         )
     return 0
 
@@ -215,6 +216,7 @@ def cmd_rules_list(_args: argparse.Namespace) -> int:
         print(
             f"{rule.name:<16} :{rule.local_port} -> {rule.proxy_ip}:{rule.proxy_port} "
             f"{rule.proxy_type:<12} {counts.get(rule.name, 0):>4} names  {rule.set_v4}"
+            f"{'  auth' if rule.login else ''}"
         )
     return 0
 
@@ -229,6 +231,8 @@ def cmd_rules_add(args: argparse.Namespace) -> int:
             rule.proxy_port = args.proxy_port
         if args.proxy_type:
             rule.proxy_type = args.proxy_type
+        rule.login = args.login
+        rule.password = args.password
         config.settings.rules.append(rule)
     except ValueError as exc:
         print(exc, file=sys.stderr)
@@ -264,7 +268,7 @@ def cmd_rules_set(args: argparse.Namespace) -> int:
     if rule is None:
         print(f"unknown rule: {args.name}", file=sys.stderr)
         return 2
-    allowed = {"local_port", "local_port6", "proxy_ip", "proxy_port", "proxy_type"}
+    allowed = {"local_port", "local_port6", "proxy_ip", "proxy_port", "proxy_type", "login", "password"}
     for item in args.assignments:
         if "=" not in item:
             print(f"expected key=value, got {item}", file=sys.stderr)
@@ -326,9 +330,14 @@ def cmd_dns_add(args: argparse.Namespace) -> int:
 
 
 def cmd_addresses_list(_args: argparse.Namespace) -> int:
+    from proxyctl.prefixes import load_cloud_prefixes
+
     config = _config()
     for prefix in config.settings.addresses:
         print(prefix)
+    published = load_cloud_prefixes()
+    if published:
+        print(f"# {len(published)} published prefixes in config/prefixes, set cloud_v4")
     return 0
 
 
@@ -396,6 +405,9 @@ def cmd_redsocks_show(_args: argparse.Namespace) -> int:
     config = _config()
     redsocks = config.settings.redsocks
     for key, value in redsocks.__dict__.items():
+        if key == "password" and value:
+            print(f"{key}=***")
+            continue
         print(f"{key}={value}")
     return 0
 
@@ -426,6 +438,8 @@ def cmd_redsocks_set(args: argparse.Namespace) -> int:
         rule.proxy_ip = redsocks.proxy_ip
         rule.proxy_port = redsocks.proxy_port
         rule.proxy_type = redsocks.proxy_type
+        rule.login = redsocks.login
+        rule.password = redsocks.password
     code = _save(config)
     if code == 0:
         print("Saved. Apply to restart redsocks with this.")
@@ -545,6 +559,10 @@ def cmd_import(_args: argparse.Namespace) -> int:
     return code
 
 
+def cmd_watch(args: argparse.Namespace) -> int:
+    return watch(args.name, once=args.once)
+
+
 def cmd_tui(_args: argparse.Namespace) -> int:
     from proxyctl.tui import run
 
@@ -626,6 +644,8 @@ def build_parser() -> argparse.ArgumentParser:
     rule_add.add_argument("--proxy-ip", default="")
     rule_add.add_argument("--proxy-port", type=int, default=0)
     rule_add.add_argument("--proxy-type", default="", choices=["", "socks5", "socks4", "http-connect", "http-relay"])
+    rule_add.add_argument("--login", default="", help="username for the upstream proxy")
+    rule_add.add_argument("--password", default="", help="password for the upstream proxy")
     rule_add.set_defaults(func=cmd_rules_add)
     rule_remove = rule_sub.add_parser("remove")
     rule_remove.add_argument("name")
@@ -679,6 +699,13 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--apply", action="store_true", help="install after merging or replacing")
     bundle.add_argument("--yes", action="store_true", help="with --apply, do not prompt")
     bundle.set_defaults(func=cmd_import_bundle)
+    watched = sub.add_parser(
+        "watch",
+        help="attach to processes by name and list the TCP connections they still hold",
+    )
+    watched.add_argument("name")
+    watched.add_argument("--once", action="store_true", help="print the current sockets and exit")
+    watched.set_defaults(func=cmd_watch)
     imported = sub.add_parser("import", help="replace the saved config with what is installed in /etc")
     imported.set_defaults(func=cmd_import)
     tui = sub.add_parser("tui", help="terminal UI")

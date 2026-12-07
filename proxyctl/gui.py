@@ -281,6 +281,14 @@ class MainWindow(QMainWindow):
         self.rule_proxy_port = self._port_box()
         self.rule_type = QComboBox()
         self.rule_type.addItems(["socks5", "socks4", "http-connect", "http-relay"])
+        self.rule_login = QLineEdit()
+        self.rule_password = QLineEdit()
+        self.rule_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.rule_password.setToolTip(
+            "Sent to this rule's upstream. SOCKS5 and HTTP CONNECT use it. SOCKS4 ignores it."
+        )
+        self.rule_login.setPlaceholderText("optional")
+        self.rule_password.setPlaceholderText("optional")
         self.rule_sets = QLabel("")
         for label, widget in (
             ("Name", self.rule_name),
@@ -289,6 +297,8 @@ class MainWindow(QMainWindow):
             ("Upstream address", self.rule_proxy_ip),
             ("Upstream port", self.rule_proxy_port),
             ("Upstream type", self.rule_type),
+            ("Username", self.rule_login),
+            ("Password", self.rule_password),
             ("nft sets", self.rule_sets),
         ):
             form.addRow(label, widget)
@@ -300,6 +310,8 @@ class MainWindow(QMainWindow):
         self.rule_proxy_ip.editingFinished.connect(self._store_rule)
         self.rule_proxy_port.valueChanged.connect(self._store_rule)
         self.rule_type.currentTextChanged.connect(self._store_rule)
+        self.rule_login.editingFinished.connect(self._store_rule)
+        self.rule_password.editingFinished.connect(self._store_rule)
         body.addWidget(form_host, 2)
         layout.addLayout(body)
         buttons = QHBoxLayout()
@@ -318,7 +330,8 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         note = QLabel(
             "These addresses and prefixes go straight into the nftables sets. "
-            "Apply inserts them without restarting nftables, so addresses learned from DNS stay put."
+            "Apply inserts them without restarting nftables, so addresses learned from DNS stay put. "
+            "Published EC2 and Cloudflare prefixes in config/prefixes go into the separate set cloud_v4."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -400,6 +413,14 @@ class MainWindow(QMainWindow):
         self.red_proxy_port = self._port_box()
         self.red_type = QComboBox()
         self.red_type.addItems(["socks5", "socks4", "http-connect", "http-relay"])
+        self.red_login = QLineEdit()
+        self.red_password = QLineEdit()
+        self.red_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.red_password.setToolTip(
+            "Username and password for the throne upstream. Other rules are set on the Rules tab."
+        )
+        self.red_login.setPlaceholderText("optional")
+        self.red_password.setPlaceholderText("optional")
         self.red_nofile = QSpinBox()
         self.red_nofile.setRange(1024, 1048576)
         self.red_log_info = QCheckBox("Log each session")
@@ -425,6 +446,8 @@ class MainWindow(QMainWindow):
             ("Upstream address", self.red_proxy_ip),
             ("Upstream port", self.red_proxy_port),
             ("Upstream type", self.red_type),
+            ("Username", self.red_login),
+            ("Password", self.red_password),
             ("LimitNOFILE", self.red_nofile),
             ("Sessions", self.red_log_info),
             ("Debug", self.red_log_debug),
@@ -590,6 +613,8 @@ class MainWindow(QMainWindow):
         self.rule_proxy_ip.setText(rule.proxy_ip)
         self.rule_proxy_port.setValue(rule.proxy_port)
         self.rule_type.setCurrentText(rule.proxy_type)
+        self.rule_login.setText(rule.login)
+        self.rule_password.setText(rule.password)
         self.rule_sets.setText(f"{rule.set_v4}, {rule.set_v6}")
         self._showing_rule = False
 
@@ -620,6 +645,8 @@ class MainWindow(QMainWindow):
         rule.proxy_ip = self.rule_proxy_ip.text().strip()
         rule.proxy_port = self.rule_proxy_port.value()
         rule.proxy_type = self.rule_type.currentText()
+        rule.login = self.rule_login.text()
+        rule.password = self.rule_password.text()
         if row == 0:
             self.config.settings.mirror_default_rule()
             self.push_redsocks()
@@ -716,6 +743,8 @@ class MainWindow(QMainWindow):
         self.red_proxy_ip.setText(redsocks.proxy_ip)
         self.red_proxy_port.setValue(redsocks.proxy_port)
         self.red_type.setCurrentText(redsocks.proxy_type)
+        self.red_login.setText(redsocks.login)
+        self.red_password.setText(redsocks.password)
         self.red_nofile.setValue(redsocks.limit_nofile)
         self.red_log_info.setChecked(redsocks.log_info)
         self.red_log_debug.setChecked(redsocks.log_debug)
@@ -741,6 +770,8 @@ class MainWindow(QMainWindow):
         redsocks.proxy_ip = self.red_proxy_ip.text().strip()
         redsocks.proxy_port = self.red_proxy_port.value()
         redsocks.proxy_type = self.red_type.currentText()
+        redsocks.login = self.red_login.text()
+        redsocks.password = self.red_password.text()
         if self.config.settings.rules:
             rule = self.config.settings.rules[0]
             rule.local_port = redsocks.local_port
@@ -748,6 +779,8 @@ class MainWindow(QMainWindow):
             rule.proxy_ip = redsocks.proxy_ip
             rule.proxy_port = redsocks.proxy_port
             rule.proxy_type = redsocks.proxy_type
+            rule.login = redsocks.login
+            rule.password = redsocks.password
         redsocks.limit_nofile = self.red_nofile.value()
         redsocks.log_info = self.red_log_info.isChecked()
         redsocks.log_debug = self.red_log_debug.isChecked()
@@ -1081,7 +1114,7 @@ class MainWindow(QMainWindow):
             box = QMessageBox(self)
             box.setWindowTitle("Apply")
             box.setText(
-                "Install the saved files. dnsmasq reloads and redsocks restarts only when those files changed. "
+                "Install the saved files. systemd reloads, then dnsmasq and redsocks restart. "
                 "Static addresses are inserted into the live nft sets. nftables is not restarted."
             )
             box.setDetailedText(text)

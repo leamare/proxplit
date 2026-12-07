@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -276,7 +277,13 @@ def _proxy_url(rule) -> str:
         scheme = "socks4"
     else:
         scheme = "socks5h"
-    return f"{scheme}://{host}:{rule.proxy_port}"
+    auth = ""
+    if rule.login:
+        auth = quote(rule.login, safe="")
+        if rule.password:
+            auth = f"{auth}:{quote(rule.password, safe='')}"
+        auth += "@"
+    return f"{scheme}://{auth}{host}:{rule.proxy_port}"
 
 
 def sample_domains(config: Config) -> list[str]:
@@ -455,7 +462,8 @@ def _domain_file_findings(config: Config) -> list[Finding]:
             Finding(
                 "OK",
                 f"rule {rule.name}: {counts.get(rule.name, 0)} names, "
-                f"{rule.proxy_type} {rule.proxy_ip}:{rule.proxy_port}, listen :{rule.local_port}",
+                f"{rule.proxy_type} {rule.proxy_ip}:{rule.proxy_port}"
+                f"{' as ' + rule.login if rule.login else ''}, listen :{rule.local_port}",
                 "Rules",
             )
         )
@@ -662,6 +670,19 @@ def doctor(config: Config, out: Out = print, record=None) -> int:
         )
     else:
         findings.append(Finding("INFO", "no static addresses are saved for the ruleset", "Addresses"))
+    try:
+        from proxyctl.prefixes import load_cloud_prefixes
+
+        published = load_cloud_prefixes()
+        findings.append(
+            Finding(
+                "OK" if published else "INFO",
+                f"{len(published)} published IPv4 prefixes from config/prefixes go to set cloud_v4",
+                "Addresses",
+            )
+        )
+    except ValueError as exc:
+        findings.append(Finding("FAIL", f"published prefixes: {exc}", "Addresses"))
     try:
         from proxyctl.apply import build, diff_text
 

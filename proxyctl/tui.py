@@ -36,6 +36,8 @@ REDSOCKS_FIELDS = (
     ("text", "proxy_ip", "Upstream address", None),
     ("int", "proxy_port", "Upstream port", (1, 65535, 1)),
     ("combo", "proxy_type", "Upstream type", ("socks5", "socks4", "http-connect", "http-relay")),
+    ("text", "login", "Username", None),
+    ("secret", "password", "Password", None),
     ("int", "limit_nofile", "LimitNOFILE", (1024, 1048576, 1024)),
     ("check", "log_info", "Sessions", "Log each session"),
     ("check", "log_debug", "Debug", "Debug log"),
@@ -314,6 +316,10 @@ class App:
             self._edit_rule("proxy_port", "Upstream port")
         elif key == "l" and rules:
             self._edit_rule("local_port", "Listen port")
+        elif key == "n" and rules:
+            self._edit_rule("login", "Username")
+        elif key == "w" and rules:
+            self._edit_rule("password", "Password")
         elif key == "t" and rules:
             self.cursor = min(self.cursor, len(rules) - 1)
             rule = rules[self.cursor]
@@ -490,7 +496,7 @@ class App:
         self.dirty = True
 
     def _sync_default_from_redsocks(self, attr: str) -> None:
-        if attr not in {"local_port", "local_port6", "proxy_ip", "proxy_port", "proxy_type"}:
+        if attr not in {"local_port", "local_port6", "proxy_ip", "proxy_port", "proxy_type", "login", "password"}:
             return
         if not self.config.settings.rules:
             return
@@ -754,7 +760,7 @@ class App:
         self._put(height - 2, max(0, width - len(shared) - 1), shared[: width - 1])
         footer = {
             0: "a add   d remove   m group   r rule   p prune   space mark   / filter   h/l fold",
-            1: "a add   d remove   u upstream   p port   l listen   t type",
+            1: "a add   d remove   u upstream   p port   l listen   t type   n user   w password",
             2: "a add   d remove",
             3: "a add   d remove   U/D order   h/l preset   p replace",
             4: "enter edit   space toggle   h/l change   +/- ports",
@@ -822,11 +828,12 @@ class App:
             index = start + offset
             selected = curses.A_REVERSE if index == self.cursor else 0
             upstream = f"{rule.proxy_ip}:{rule.proxy_port}"
-            line = f"{rule.name:<16}{rule.local_port:<8}{upstream:<28}{rule.proxy_type:<14}{rule.set_v4}"
+            auth = " auth" if rule.login else ""
+            line = f"{rule.name:<16}{rule.local_port:<8}{upstream:<28}{rule.proxy_type:<14}{rule.set_v4}{auth}"
             self._put(top + offset, 0, line[: width - 1], selected)
 
     def draw_addresses(self, height: int, width: int) -> None:
-        note = "These addresses and prefixes go straight into the nftables sets."
+        note = "Hand prefixes go into the throne sets. config/prefixes feeds set cloud_v4."
         self._put(2, 0, note[: width - 1])
         self._put(3, 0, "Apply inserts them without restarting nftables."[: width - 1])
         addresses = self.config.settings.addresses
@@ -880,6 +887,9 @@ class App:
             self._put(top + offset, 24, widget[: max(0, width - 25)], curses.A_REVERSE if selected else 0)
 
     def _widget(self, kind: str, value: object, extra: object, _selected: bool) -> str:
+        if kind == "secret":
+            hidden = "•" * min(len(str(value)), 28)
+            return f"[{hidden.ljust(28)}]"
         if kind == "check":
             box = "[x]" if value else "[ ]"
             return f"{box} {extra}" if extra else box

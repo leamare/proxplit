@@ -24,7 +24,15 @@ from proxyctl.paths import (
     SET_V4,
     SET_V6,
 )
-from proxyctl.render import Rendered, render, split_addresses, static_prefixes, unified_diff
+from proxyctl.prefixes import CLOUD_SET, element_groups, load_cloud_prefixes
+from proxyctl.render import (
+    Rendered,
+    elements_in_set,
+    render,
+    split_addresses,
+    static_prefixes,
+    unified_diff,
+)
 from proxyctl.util import run
 
 
@@ -166,6 +174,14 @@ def _nft_element(action: str, set_name: str, element: str):
     )
 
 
+def _nft_element_group(action: str, set_name: str, elements: list[str]):
+    body = "{ " + ", ".join(elements) + " }"
+    return run(
+        ["nft", action, "element", NFT_FAMILY, NFT_TABLE, set_name, body],
+        timeout=30,
+    )
+
+
 def _sync_addresses(previous_text: str, addresses: list[str], log) -> list[str]:
     """Insert the saved prefixes and delete only prefixes this file used to own."""
     old_v4, old_v6 = split_addresses(static_prefixes(previous_text))
@@ -193,6 +209,114 @@ def _sync_addresses(previous_text: str, addresses: list[str], log) -> list[str]:
             if "exists" in detail.lower():
                 continue
             errors.append(f"nft add element {set_name} {element}: {detail}")
+    return errors
+
+
+def _sync_cloud(prefixes: list[str], port: int, log) -> list[str]:
+    """Keep cloud_v4 equal to the published files. This set is not filled by dnsmasq."""
+    errors = []
+    listed = run(["nft", "list", "set", NFT_FAMILY, NFT_TABLE, CLOUD_SET], timeout=15)
+    detail = (listed.stderr or listed.stdout).strip()
+    if listed.returncode != 0:
+        missing = "no such" in detail.lower() or "does not exist" in detail.lower()
+        if not missing and detail:
+            errors.append(f"nft list set {CLOUD_SET}: {detail}")
+        live: list[str] = []
+        if prefixes:
+            added = run(
+                [
+                    "nft",
+                    "add",
+                    "set",
+                    NFT_FAMILY,
+                    NFT_TABLE,
+                    CLOUD_SET,
+                    "{ type ipv4_addr; flags interval; }",
+                ],
+                timeout=15,
+            )
+            detail = (added.stderr or added.stdout).strip()
+            if added.returncode != 0 and "exists" not in detail.lower():
+                errors.append(f"nft add set {CLOUD_SET}: {detail}")
+                return errors
+            if added.returncode == 0:
+                log(f"Added set {CLOUD_SET}")
+    else:
+        try:
+            live = elements_in_set(listed.stdout, CLOUD_SET)
+        except ValueError:
+            live = []
+    wanted = set(prefixes)
+    errors.extend(_nft_element_groups("delete", CLOUD_SET, [item for item in live if item not in wanted], log))
+    errors.extend(_nft_element_groups("add", CLOUD_SET, [item for item in prefixes if item not in set(live)], log))
+    if not prefixes:
+        errors.extend(_delete_live_redirect(CLOUD_SET, log))
+        removed = run(["nft", "delete", "set", NFT_FAMILY, NFT_TABLE, CLOUD_SET], timeout=15)
+        detail = (removed.stderr or removed.stdout).strip()
+        if removed.returncode == 0:
+            log(f"Removed set {CLOUD_SET}")
+        elif "no such" not in detail.lower() and "does not exist" not in detail.lower() and detail:
+            errors.append(f"nft delete set {CLOUD_SET}: {detail}")
+        return errors
+    chain = _chain_text()
+    match = re.search(rf"@{re.escape(CLOUD_SET)} redirect to :(\d+)", chain)
+    if match and int(match.group(1)) == port:
+        return errors
+    if match:
+        errors.extend(_delete_live_redirect(CLOUD_SET, log))
+    added = run(
+        [
+            "nft",
+            "add",
+            "rule",
+            NFT_FAMILY,
+            NFT_TABLE,
+            "output",
+            "tcp",
+            "dport",
+            "{ 80, 443 }",
+            "ip",
+            "daddr",
+            f"@{CLOUD_SET}",
+            "redirect",
+            "to",
+            f":{port}",
+        ],
+        timeout=15,
+    )
+    detail = (added.stderr or added.stdout).strip()
+    if added.returncode != 0:
+        errors.append(f"nft add rule {CLOUD_SET}: {detail}")
+    else:
+        log(f"Redirect @{CLOUD_SET} to :{port}")
+    return errors
+
+
+def _nft_element_groups(action: str, set_name: str, elements: list[str], log) -> list[str]:
+    if not elements:
+        return []
+    errors = []
+    done = 0
+    for group in element_groups(elements):
+        proc = _nft_element_group(action, set_name, group)
+        if proc.returncode == 0:
+            done += len(group)
+            continue
+        # A batch is all or nothing. Retry each prefix so one existing element
+        # does not drop the rest of the group.
+        for element in group:
+            one = _nft_element(action, set_name, element)
+            detail = (one.stderr or one.stdout).strip()
+            if one.returncode == 0:
+                done += 1
+                continue
+            lowered = detail.lower()
+            if "exists" in lowered or "no such" in lowered:
+                continue
+            errors.append(f"nft {action} element {set_name} {element}: {detail}")
+    if done:
+        verb = "Added" if action == "add" else "Removed"
+        log(f"{verb} {done} prefixes in {set_name}")
     return errors
 
 
@@ -304,21 +428,18 @@ def _delete_live_redirect(set_name: str, log) -> list[str]:
 
 
 def _reload(changed: set[Path]) -> None:
-    if DOMAINS_CONF in changed or DNSMASQ_CONF in changed:
-        proc = run(["systemctl", "reload", "dnsmasq"], timeout=20)
+    service_files = {DOMAINS_CONF, DNSMASQ_CONF, REDSOCKS_CONF, REDSOCKS_OVERRIDE}
+    if not (changed & service_files):
+        return
+    proc = run(["systemctl", "daemon-reload"], timeout=30)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise ApplyError(f"systemd daemon-reload failed: {detail}")
+    for unit in ("dnsmasq", "redsocks"):
+        proc = run(["systemctl", "restart", unit], timeout=30)
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout).strip()
-            raise ApplyError(f"dnsmasq reload failed: {detail}")
-    if REDSOCKS_OVERRIDE in changed:
-        proc = run(["systemctl", "daemon-reload"], timeout=30)
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout).strip()
-            raise ApplyError(f"systemd daemon-reload failed: {detail}")
-    if REDSOCKS_CONF in changed or REDSOCKS_OVERRIDE in changed:
-        proc = run(["systemctl", "restart", "redsocks"], timeout=20)
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout).strip()
-            raise ApplyError(f"redsocks restart failed: {detail}")
+            raise ApplyError(f"{unit} restart failed: {detail}")
 
 
 def commit(log=print) -> int:
@@ -384,6 +505,8 @@ def commit(log=print) -> int:
             return 1
         return 1
     log("Applied.")
+    if changed & {DOMAINS_CONF, DNSMASQ_CONF, REDSOCKS_CONF, REDSOCKS_OVERRIDE}:
+        log("systemd was reloaded. dnsmasq and redsocks were restarted.")
     log("nftables was not restarted. Each rule keeps its own sets, and v4 and v6 stay paired inside a rule.")
     log("Lookup addresses enter the sets when dnsmasq answers. Removed names can leave old addresses until the table is rebuilt.")
     return _report_addresses(config.settings, previous_nft, log, wrote=True)
@@ -392,6 +515,8 @@ def commit(log=print) -> int:
 def _report_addresses(settings, previous_nft: str, log, wrote: bool) -> int:
     try:
         problems = _sync_addresses(previous_nft, settings.addresses, log)
+        port = settings.rules[0].local_port if settings.rules else settings.redsocks.local_port
+        problems.extend(_sync_cloud(load_cloud_prefixes(), port, log))
         problems.extend(_sync_rules(settings.rules, previous_nft, log))
     except (OSError, ValueError) as exc:
         log(f"FAIL  {exc}")

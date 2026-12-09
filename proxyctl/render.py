@@ -8,7 +8,8 @@ import re
 from dataclasses import dataclass
 
 from proxyctl.model import Config, DomainEntry, ProxyRule, RedsocksSettings, Settings
-from proxyctl.paths import BEGIN_DNS, END_DNS, SET_V4, SET_V6
+from proxyctl.cgroup import CGROUP_DIR, CGROUP_LEVEL, CGROUP_NAME, PROCESS_MARK
+from proxyctl.paths import BEGIN_DNS, BIN, END_DNS, SET_V4, SET_V6
 from proxyctl.prefixes import CLOUD_MARK, CLOUD_SET, load_cloud_prefixes
 from proxyctl.validate import normalize_prefix
 
@@ -23,6 +24,7 @@ class Rendered:
     redsocks: str
     override: str
     nftables: str
+    cgroup_unit: str
 
 
 def render_domain_rules(config: Config) -> str:
@@ -180,6 +182,25 @@ def render_redsocks(settings: Settings) -> str:
 
 def render_override(settings: RedsocksSettings) -> str:
     return f"[Service]\nLimitNOFILE={settings.limit_nofile}\n"
+
+
+def render_cgroup_unit() -> str:
+    return (
+        "[Unit]\n"
+        "Description=Move named processes into the proxyctl cgroup\n"
+        "After=network-pre.target\n"
+        "Before=nftables.service\n"
+        "\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStartPre=/usr/bin/mkdir -p {CGROUP_DIR}\n"
+        f"ExecStart={BIN} cgroup-run\n"
+        "Restart=on-failure\n"
+        "RestartSec=2\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
 
 
 def split_addresses(addresses: list[str]) -> tuple[list[str], list[str]]:
@@ -415,14 +436,33 @@ def patch_cloud_prefixes(text: str, prefixes: list[str], port: int) -> str:
     return _map_proxy_table(updated, edit)
 
 
-def patch_nftables(text: str, addresses: list[str], rules: list[ProxyRule] | None = None) -> str:
+def patch_process_rule(text: str, enabled: bool, port: int) -> str:
+    """Redirect every IPv4 TCP packet from the proxyctl cgroup. Leave IPv6 alone."""
+    updated = _drop_marked(text, PROCESS_MARK)
+    if not enabled:
+        return updated
+    rule = (
+        f"{PROCESS_MARK}\n"
+        f'meta nfproto ipv4 meta l4proto tcp socket cgroupv2 level {CGROUP_LEVEL} "{CGROUP_NAME}" '
+        f"redirect to :{port}"
+    )
+    return _map_proxy_table(updated, lambda table: _insert_redirect(table, rule))
+
+
+def patch_nftables(
+    text: str,
+    addresses: list[str],
+    rules: list[ProxyRule] | None = None,
+    processes: list[str] | None = None,
+) -> str:
     version4, version6 = split_addresses(addresses)
     updated = _replace_set_elements(text, SET_V4, version4)
     updated = _replace_set_elements(updated, SET_V6, version6)
     if rules:
         updated = patch_rule_sets(updated, rules)
     port = rules[0].local_port if rules else 31338
-    return patch_cloud_prefixes(updated, load_cloud_prefixes(), port)
+    updated = patch_cloud_prefixes(updated, load_cloud_prefixes(), port)
+    return patch_process_rule(updated, bool(processes), port)
 
 
 def render(config: Config, dnsmasq_text: str, nftables_text: str) -> Rendered:
@@ -431,7 +471,13 @@ def render(config: Config, dnsmasq_text: str, nftables_text: str) -> Rendered:
         dnsmasq=patch_dnsmasq(dnsmasq_text, config.settings),
         redsocks=render_redsocks(config.settings),
         override=render_override(config.settings.redsocks),
-        nftables=patch_nftables(nftables_text, config.settings.addresses, config.settings.rules),
+        nftables=patch_nftables(
+            nftables_text,
+            config.settings.addresses,
+            config.settings.rules,
+            config.settings.processes,
+        ),
+        cgroup_unit=render_cgroup_unit(),
     )
 
 

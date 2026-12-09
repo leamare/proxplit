@@ -7,6 +7,7 @@ import locale
 import os
 import subprocess
 
+from proxyctl.cgroup import running_comms
 from proxyctl.apply import ApplyError, commit, plan
 from proxyctl.checks import Finding, doctor, run_test, sample_domains, summarize
 from proxyctl.discover import DiscoverResult, discover
@@ -22,9 +23,9 @@ from proxyctl.model import (
     write_bundle,
 )
 from proxyctl.paths import BIN
-from proxyctl.validate import normalize_prefix, parent_covering
+from proxyctl.validate import normalize_prefix, normalize_process_name, parent_covering
 
-TABS = ("Domains", "Rules", "Addresses", "DNS", "Redsocks", "Checks", "Discover")
+TABS = ("Domains", "Rules", "Addresses", "DNS", "Redsocks", "Checks", "Discover", "Processes")
 
 # Same fields, in the same order, as the Qt redsocks form.
 REDSOCKS_FIELDS = (
@@ -105,7 +106,7 @@ class App:
                 self._switch_tab((self.tab + 1) % len(TABS))
             elif key == curses.KEY_BTAB:
                 self._switch_tab((self.tab - 1) % len(TABS))
-            elif isinstance(key, str) and key in "1234567":
+            elif isinstance(key, str) and key in "12345678":
                 self._switch_tab(int(key) - 1)
             elif key in ("q", "Q"):
                 if self.dirty:
@@ -146,8 +147,10 @@ class App:
             self.handle_redsocks(key)
         elif self.tab == 5:
             self.handle_checks(key)
-        else:
+        elif self.tab == 6:
             self.handle_discover(key)
+        else:
+            self.handle_processes(key)
 
     def tree_rows(self) -> list[tuple]:
         rows = []
@@ -393,6 +396,35 @@ class App:
         elif key == "d" and addresses:
             self.cursor = min(self.cursor, len(addresses) - 1)
             removed = addresses.pop(self.cursor)
+            self.dirty = True
+            self.message = f"Removed {removed}."
+
+    def handle_processes(self, key: object) -> None:
+        names = self.config.settings.processes
+        if key in (curses.KEY_DOWN, "j") and names:
+            self.cursor = min(len(names) - 1, self.cursor + 1)
+        elif key in (curses.KEY_UP, "k") and names:
+            self.cursor = max(0, self.cursor - 1)
+        elif key == "a":
+            shown = ", ".join(running_comms()[:8])
+            value = self.prompt(f"Process name ({shown}): ")
+            if not value:
+                return
+            try:
+                name = normalize_process_name(value)
+            except ValueError as exc:
+                self.message = str(exc)
+                return
+            if name in names:
+                self.message = f"{name} is already listed."
+                return
+            names.append(name)
+            self.dirty = True
+            self.cursor = len(names) - 1
+            self.message = f"Added {name}. Apply to redirect it and its children."
+        elif key == "d" and names:
+            self.cursor = min(self.cursor, len(names) - 1)
+            removed = names.pop(self.cursor)
             self.dirty = True
             self.message = f"Removed {removed}."
 
@@ -751,8 +783,10 @@ class App:
             self.draw_redsocks(height, width)
         elif self.tab == 5:
             self.draw_checks(height, width)
-        else:
+        elif self.tab == 6:
             self.draw_discover(height, width)
+        else:
+            self.draw_processes(height, width)
         shared = "s save  A apply  X export  I import  q quit"
         message = ("unsaved  " if self.dirty else "") + self.message
         room = max(0, width - len(shared) - 2)
@@ -766,6 +800,7 @@ class App:
             4: "enter edit   space toggle   h/l change   +/- ports",
             5: "d doctor   t sample   T all   f marked   j/k scroll",
             6: "/ search   space mark   a add   c transparency   h/l group",
+            7: "a add   d remove",
         }[self.tab]
         self._put(height - 1, 0, footer[: width - 1], curses.A_REVERSE)
         self.stdscr.refresh()
@@ -849,6 +884,24 @@ class App:
             attr = curses.A_REVERSE if index == self.cursor else 0
             self._put(top + offset, 2, prefix[: width - 3], attr)
         self._put(height - 4, 2, "[ IP or prefix              ]  [ Add ]  [ Remove ]"[: width - 3])
+
+    def draw_processes(self, height: int, width: int) -> None:
+        note = "Named processes and their children: every IPv4 TCP connection goes to redsocks."
+        self._put(2, 0, note[: width - 1])
+        suggestions = "Running: " + ", ".join(running_comms()[:12])
+        self._put(3, 0, suggestions[: width - 1])
+        names = self.config.settings.processes
+        top = 5
+        visible = max(1, height - 9)
+        if names:
+            self.cursor = max(0, min(self.cursor, len(names) - 1))
+            start = max(0, self.cursor - visible + 1)
+        else:
+            start = 0
+        for offset, name in enumerate(names[start : start + visible]):
+            index = start + offset
+            attr = curses.A_REVERSE if index == self.cursor else 0
+            self._put(top + offset, 2, name[: width - 3], attr)
 
     def draw_dns(self, height: int, width: int) -> None:
         self._put(2, 0, "These are the resolvers dnsmasq asks. They must not be 127.0.0.1."[: width - 1])

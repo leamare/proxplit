@@ -9,10 +9,12 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from proxyctl.cgroup import CGROUP_LEVEL, CGROUP_NAME, ensure_cgroup
 from proxyctl.model import Config, load
 from proxyctl.paths import (
     BACKUP_DIR,
     BIN,
+    CGROUP_UNIT,
     DNSMASQ_CONF,
     DNSMASQ_DIR,
     DOMAINS_CONF,
@@ -62,6 +64,7 @@ def _targets(rendered: Rendered) -> dict[Path, str]:
         REDSOCKS_CONF: rendered.redsocks,
         REDSOCKS_OVERRIDE: rendered.override,
         NFTABLES_CONF: rendered.nftables,
+        CGROUP_UNIT: rendered.cgroup_unit,
     }
 
 
@@ -404,6 +407,86 @@ def _sync_rules(rules, previous_text: str, log) -> list[str]:
     return errors
 
 
+def _sync_processes(names: list[str], port: int, log) -> list[str]:
+    """Install or remove the cgroup redirect, and start the watcher when names are saved."""
+    if names:
+        ensure_cgroup()
+    errors = _sync_process_rule(bool(names), port, log)
+    action = "enable" if names else "disable"
+    proc = run(["systemctl", action, "--now", "proxyctl-cgroup.service"], timeout=30)
+    detail = (proc.stderr or proc.stdout).strip()
+    if proc.returncode != 0 and "does not exist" not in detail.lower():
+        errors.append(f"systemctl {action} proxyctl-cgroup: {detail}")
+    elif proc.returncode == 0:
+        log("Process watcher is running." if names else "Process watcher is stopped.")
+    return errors
+
+
+def _sync_process_rule(enabled: bool, port: int, log) -> list[str]:
+    chain = _chain_text()
+    marker = f'socket cgroupv2 level {CGROUP_LEVEL} "{CGROUP_NAME}"'
+    present = any(marker in line and f"redirect to :{port}" in line for line in chain.splitlines())
+    if enabled and present:
+        return []
+    errors = _delete_cgroup_rule(log)
+    if not enabled:
+        return errors
+    added = run(
+        [
+            "nft",
+            "add",
+            "rule",
+            NFT_FAMILY,
+            NFT_TABLE,
+            "output",
+            "meta",
+            "nfproto",
+            "ipv4",
+            "meta",
+            "l4proto",
+            "tcp",
+            "socket",
+            "cgroupv2",
+            "level",
+            str(CGROUP_LEVEL),
+            CGROUP_NAME,
+            "redirect",
+            "to",
+            f":{port}",
+        ],
+        timeout=15,
+    )
+    detail = (added.stderr or added.stdout).strip()
+    if added.returncode != 0:
+        errors.append(f"nft add rule {CGROUP_NAME}: {detail}")
+    else:
+        log(f"Redirect cgroup {CGROUP_NAME} to :{port}")
+    return errors
+
+
+def _delete_cgroup_rule(log) -> list[str]:
+    listed = run(["nft", "-a", "list", "chain", NFT_FAMILY, NFT_TABLE, "output"], timeout=8)
+    if listed.returncode != 0:
+        return []
+    errors = []
+    for line in listed.stdout.splitlines():
+        if "cgroupv2" not in line or CGROUP_NAME not in line:
+            continue
+        handle = re.search(r"handle (\d+)", line)
+        if not handle:
+            continue
+        proc = run(
+            ["nft", "delete", "rule", NFT_FAMILY, NFT_TABLE, "output", "handle", handle.group(1)],
+            timeout=8,
+        )
+        detail = (proc.stderr or proc.stdout).strip()
+        if proc.returncode != 0:
+            errors.append(f"nft delete rule {CGROUP_NAME}: {detail}")
+        else:
+            log(f"Removed redirect for cgroup {CGROUP_NAME}")
+    return errors
+
+
 def _delete_live_redirect(set_name: str, log) -> list[str]:
     listed = run(["nft", "-a", "list", "chain", NFT_FAMILY, NFT_TABLE, "output"], timeout=8)
     if listed.returncode != 0:
@@ -429,12 +512,14 @@ def _delete_live_redirect(set_name: str, log) -> list[str]:
 
 def _reload(changed: set[Path]) -> None:
     service_files = {DOMAINS_CONF, DNSMASQ_CONF, REDSOCKS_CONF, REDSOCKS_OVERRIDE}
-    if not (changed & service_files):
+    if not (changed & service_files) and CGROUP_UNIT not in changed:
         return
     proc = run(["systemctl", "daemon-reload"], timeout=30)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise ApplyError(f"systemd daemon-reload failed: {detail}")
+    if not (changed & service_files):
+        return
     for unit in ("dnsmasq", "redsocks"):
         proc = run(["systemctl", "restart", unit], timeout=30)
         if proc.returncode != 0:
@@ -517,6 +602,7 @@ def _report_addresses(settings, previous_nft: str, log, wrote: bool) -> int:
         problems = _sync_addresses(previous_nft, settings.addresses, log)
         port = settings.rules[0].local_port if settings.rules else settings.redsocks.local_port
         problems.extend(_sync_cloud(load_cloud_prefixes(), port, log))
+        problems.extend(_sync_processes(settings.processes, port, log))
         problems.extend(_sync_rules(settings.rules, previous_nft, log))
     except (OSError, ValueError) as exc:
         log(f"FAIL  {exc}")

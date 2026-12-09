@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import sys
 
-from PyQt6.QtCore import QEvent, QThread, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QStringListModel, QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -32,6 +33,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from proxyctl.cgroup import running_comms
 from proxyctl.apply import ApplyError, build, diff_text, elevate_commit, plan
 from proxyctl.checks import doctor, run_test, sample_domains
 from proxyctl.discover import DiscoverResult, discover
@@ -46,7 +48,7 @@ from proxyctl.model import (
     save,
     write_bundle,
 )
-from proxyctl.validate import normalize_ip, normalize_prefix, parent_covering, upstream_problem
+from proxyctl.validate import normalize_ip, normalize_prefix, normalize_process_name, parent_covering, upstream_problem
 
 _ROW_COLOR = {
     "OK": QColor("#1b7f3a"),
@@ -120,6 +122,7 @@ class MainWindow(QMainWindow):
         self._build_domains()
         self._build_rules()
         self._build_addresses()
+        self._build_processes()
         self._build_dns()
         self._build_redsocks()
         self._build_checks()
@@ -129,6 +132,7 @@ class MainWindow(QMainWindow):
         self.refill_rules()
         self.refill_groups()
         self.refill_addresses()
+        self.refill_processes()
         self.refill_dns()
         self.push_redsocks()
         self.dirty = False
@@ -350,6 +354,38 @@ class MainWindow(QMainWindow):
         row.addWidget(remove)
         layout.addLayout(row)
         self.tabs.addTab(page, "Addresses")
+
+    def _build_processes(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        note = QLabel(
+            "A saved name redirects every IPv4 TCP connection from that process and its children. "
+            "The program is not modified. Suggestions are the names running now. "
+            "Apply starts the watcher. Loopback stays direct, and IPv6 is unchanged."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.process_list = QListWidget()
+        layout.addWidget(self.process_list)
+        row = QHBoxLayout()
+        self.process_input = QLineEdit()
+        self.process_input.setPlaceholderText("process name")
+        self.process_suggestions = QStringListModel(running_comms(), self)
+        completer = QCompleter(self.process_suggestions, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.process_input.setCompleter(completer)
+        self.process_input.installEventFilter(self)
+        self.process_input.returnPressed.connect(self.add_process)
+        row.addWidget(self.process_input)
+        add = QPushButton("Add")
+        add.clicked.connect(self.add_process)
+        row.addWidget(add)
+        remove = QPushButton("Remove")
+        remove.clicked.connect(self.remove_process)
+        row.addWidget(remove)
+        layout.addLayout(row)
+        self.tabs.addTab(page, "Processes")
 
     def _build_dns(self) -> None:
         page = QWidget()
@@ -818,6 +854,7 @@ class MainWindow(QMainWindow):
         self.refill_rules()
         self.refill_groups()
         self.refill_addresses()
+        self.refill_processes()
         self.refill_dns()
         self.refresh_status()
         return True
@@ -836,6 +873,7 @@ class MainWindow(QMainWindow):
         self.refill_rules()
         self.refill_groups()
         self.refill_addresses()
+        self.refill_processes()
         self.refill_dns()
         self.refresh_status()
 
@@ -931,6 +969,7 @@ class MainWindow(QMainWindow):
         self.refill_rules()
         self.refill_groups()
         self.refill_addresses()
+        self.refill_processes()
         self.refill_dns()
         self.refresh_status()
 
@@ -1154,6 +1193,39 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, title, output or "Applied.")
         else:
             QMessageBox.warning(self, title, output or f"Install failed ({code}).")
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "process_input", None) and event.type() == QEvent.Type.FocusIn:
+            self.process_suggestions.setStringList(running_comms())
+        return super().eventFilter(watched, event)
+
+    def refill_processes(self) -> None:
+        self.process_list.clear()
+        self.process_list.addItems(self.config.settings.processes)
+
+    def add_process(self) -> None:
+        try:
+            name = normalize_process_name(self.process_input.text())
+        except ValueError as exc:
+            self.statusBar().showMessage(str(exc))
+            return
+        if name in self.config.settings.processes:
+            self.statusBar().showMessage(f"{name} is already listed.")
+            return
+        self.config.settings.processes.append(name)
+        self.process_input.clear()
+        self.refill_processes()
+        self.dirty = True
+        self.refresh_status()
+
+    def remove_process(self) -> None:
+        row = self.process_list.currentRow()
+        if row < 0:
+            return
+        del self.config.settings.processes[row]
+        self.refill_processes()
+        self.dirty = True
+        self.refresh_status()
 
     def refill_addresses(self) -> None:
         self.address_list.clear()

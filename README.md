@@ -53,7 +53,9 @@ A removed name stops getting new addresses. Addresses already in the nft set sta
 
 `addresses add 1.2.3.4` saves a host prefix. `addresses add 160.79.104.0/21` saves a prefix. Apply updates only the saved elements in `/etc/nftables.conf` and in the running throne sets. It does not flush addresses that dnsmasq inserted.
 
-`config/prefixes/*.txt` holds published IPv4 prefixes (EC2 and Cloudflare). Apply puts them in the set `cloud_v4` and redirects TCP/80 and TCP/443 for that set to the throne port. That set is separate from `proxied_v4`, so a prefix can cover an address dnsmasq already inserted. IPv6 prefixes are not loaded. The files are a snapshot; they are not refreshed during apply.
+`config/prefixes/*.txt` holds published IPv4 prefixes (EC2, Global Accelerator, and Cloudflare). Apply puts them in the set `cloud_v4` and redirects TCP/80 and TCP/443 for that set to the throne port. That set is separate from `proxied_v4`, so a prefix can cover an address dnsmasq already inserted. IPv6 prefixes are not loaded. The files are a snapshot; they are not refreshed during apply.
+
+`processes add cursor` saves a process name. The Processes tab suggests names that are running now. Apply redirects every IPv4 TCP connection from a matching process and from its children to redsocks, by moving them into the cgroup `proxyctl`. The program is not modified. Loopback stays direct. IPv6 is unchanged. The watcher is `proxyctl-cgroup.service`.
 
 ## Checks
 

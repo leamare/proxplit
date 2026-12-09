@@ -16,6 +16,7 @@ from proxyctl.validate import (
     normalize_domain,
     normalize_ip,
     normalize_prefix,
+    normalize_process_name,
     parent_covering,
     upstream_problem,
     valid_domain,
@@ -191,6 +192,7 @@ class Settings:
     )
     redsocks: RedsocksSettings = field(default_factory=RedsocksSettings)
     addresses: list[str] = field(default_factory=lambda: ["160.79.104.0/21"])
+    processes: list[str] = field(default_factory=list)
     rules: list[ProxyRule] = field(default_factory=lambda: [ProxyRule()])
 
     def mirror_default_rule(self) -> None:
@@ -238,6 +240,16 @@ class Settings:
             if prefix in seen_prefixes:
                 errors.append(f"static address is listed twice: {prefix}")
             seen_prefixes.add(prefix)
+        seen_processes: set[str] = set()
+        for item in self.processes:
+            try:
+                name = normalize_process_name(item)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            if name in seen_processes:
+                errors.append(f"process name is listed twice: {name}")
+            seen_processes.add(name)
         if not self.rules:
             errors.append("add at least one proxy rule")
         seen_names: set[str] = set()
@@ -501,6 +513,11 @@ def settings_from_dict(data: dict) -> Settings:
         if not isinstance(addresses, list) or not all(isinstance(item, str) for item in addresses):
             raise ValueError("addresses must be a list of IPs or prefixes")
         settings.addresses = [normalize_prefix(item) for item in addresses]
+    if "processes" in data:
+        processes = data["processes"]
+        if not isinstance(processes, list) or not all(isinstance(item, str) for item in processes):
+            raise ValueError("processes must be a list of process names")
+        settings.processes = [normalize_process_name(item) for item in processes]
     red = data.get("redsocks", {})
     if not isinstance(red, dict):
         raise ValueError("redsocks must be an object")
@@ -580,6 +597,7 @@ def settings_to_dict(settings: Settings) -> dict:
         },
         "redsocks": asdict(settings.redsocks),
         "addresses": settings.addresses,
+        "processes": settings.processes,
         "rules": [asdict(rule) for rule in settings.rules],
     }
 
@@ -686,6 +704,7 @@ def merge_configs(current: Config, incoming: Config) -> Config:
             dns_servers=list(current.settings.dns_servers),
             redsocks=replace(current.settings.redsocks),
             addresses=list(current.settings.addresses),
+            processes=list(current.settings.processes),
         ),
     )
     for entry in incoming.domains:
@@ -701,4 +720,7 @@ def merge_configs(current: Config, incoming: Config) -> Config:
     for prefix in incoming.settings.addresses:
         if prefix not in merged.settings.addresses:
             merged.settings.addresses.append(prefix)
+    for name in incoming.settings.processes:
+        if name not in merged.settings.processes:
+            merged.settings.processes.append(name)
     return merged

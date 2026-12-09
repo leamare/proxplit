@@ -69,6 +69,20 @@ def normalize_ip(value: str) -> str:
         raise ValueError(f"not an IP address: {value}") from exc
 
 
+def normalize_process_name(value: str) -> str:
+    """A kernel comm: 1 to 15 characters, no slash or whitespace."""
+    name = value.strip()
+    if (
+        not name
+        or len(name) > 15
+        or "/" in name
+        or "\\" in name
+        or any(character.isspace() or ord(character) < 32 for character in name)
+    ):
+        raise ValueError(f"not a process name: {value}")
+    return name
+
+
 def normalize_prefix(value: str) -> str:
     """Canonical CIDR. A bare address becomes a /32 or /128 host prefix."""
     text = value.strip()

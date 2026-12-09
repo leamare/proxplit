@@ -670,6 +670,16 @@ def doctor(config: Config, out: Out = print, record=None) -> int:
         )
     else:
         findings.append(Finding("INFO", "no static addresses are saved for the ruleset", "Addresses"))
+    if config.settings.processes:
+        findings.append(
+            Finding(
+                "OK",
+                "process redirect: " + ", ".join(config.settings.processes),
+                "Processes",
+            )
+        )
+    else:
+        findings.append(Finding("INFO", "no process names are saved for cgroup redirect", "Processes"))
     try:
         from proxyctl.prefixes import load_cloud_prefixes
 

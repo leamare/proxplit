@@ -23,7 +23,8 @@ from proxyctl.render import static_prefixes
 from proxyctl.systemio import import_domains, parse_nftset_file, settings_from_system
 from proxyctl.util import run
 from proxyctl.watch import watch
-from proxyctl.validate import normalize_domain, normalize_prefix, parent_covering
+from proxyctl.cgroup import running_comms
+from proxyctl.validate import normalize_domain, normalize_prefix, normalize_process_name, parent_covering
 
 
 def _config() -> Config:
@@ -68,6 +69,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
         print(f"{'parity':<16} v4 and v6 differ")
     print(f"{'dns':<16} {', '.join(config.settings.dns_servers)}")
     print(f"{'addresses':<16} {', '.join(config.settings.addresses) or 'none'}")
+    print(f"{'processes':<16} {', '.join(config.settings.processes) or 'none'}")
     state = "on" if redsocks.ipv6_enabled else "off"
     print(
         f"{'redsocks':<16} {redsocks.local_ip}:{redsocks.local_port} -> "
@@ -327,6 +329,70 @@ def cmd_dns_add(args: argparse.Namespace) -> int:
     if code == 0:
         print("Saved. Apply to install it.")
     return code
+
+
+def cmd_processes_list(_args: argparse.Namespace) -> int:
+    config = _config()
+    for name in config.settings.processes:
+        print(name)
+    return 0
+
+
+def cmd_processes_suggest(_args: argparse.Namespace) -> int:
+    for name in running_comms():
+        print(name)
+    return 0
+
+
+def cmd_processes_add(args: argparse.Namespace) -> int:
+    config = _config()
+    try:
+        name = normalize_process_name(args.name)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if name in config.settings.processes:
+        print(f"{name} is already listed.")
+        return 0
+    config.settings.processes.append(name)
+    code = _save(config)
+    if code != 0:
+        return code
+    running = running_comms()
+    if name not in running:
+        close = [item for item in running if name.lower() in item.lower()][:8]
+        extra = f" Running now: {', '.join(close)}." if close else ""
+        print(f"Saved {name}. It is not running.{extra} Apply to redirect it.")
+    else:
+        print(f"Saved {name}. Apply to redirect it and its children.")
+    return 0
+
+
+def cmd_processes_remove(args: argparse.Namespace) -> int:
+    config = _config()
+    try:
+        name = normalize_process_name(args.name)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if name not in config.settings.processes:
+        print(f"{name} is not in the list", file=sys.stderr)
+        return 2
+    config.settings.processes.remove(name)
+    code = _save(config)
+    if code == 0:
+        print(f"Saved. Apply to stop redirecting {name}.")
+    return code
+
+
+def cmd_cgroup_run(_args: argparse.Namespace) -> int:
+    if os.geteuid() != 0:
+        print("cgroup-run needs root", file=sys.stderr)
+        return 2
+    from proxyctl.cgroup import serve
+
+    serve()
+    return 0
 
 
 def cmd_addresses_list(_args: argparse.Namespace) -> int:
@@ -665,6 +731,22 @@ def build_parser() -> argparse.ArgumentParser:
     address_remove = address_sub.add_parser("remove")
     address_remove.add_argument("prefix")
     address_remove.set_defaults(func=cmd_addresses_remove)
+
+    processes = sub.add_parser("processes", help="redirect every IPv4 TCP connection from a process and its children")
+    process_sub = processes.add_subparsers(dest="processes_cmd", required=True)
+    process_list = process_sub.add_parser("list")
+    process_list.set_defaults(func=cmd_processes_list)
+    process_suggest = process_sub.add_parser("suggest", help="print process names that are running now")
+    process_suggest.set_defaults(func=cmd_processes_suggest)
+    process_add = process_sub.add_parser("add")
+    process_add.add_argument("name")
+    process_add.set_defaults(func=cmd_processes_add)
+    process_remove = process_sub.add_parser("remove")
+    process_remove.add_argument("name")
+    process_remove.set_defaults(func=cmd_processes_remove)
+
+    watcher = sub.add_parser("cgroup-run", help="keep saved process names in the proxyctl cgroup")
+    watcher.set_defaults(func=cmd_cgroup_run)
 
     redsocks = sub.add_parser("redsocks", help="edit redsocks settings")
     redsocks_sub = redsocks.add_subparsers(dest="redsocks_cmd", required=True)
